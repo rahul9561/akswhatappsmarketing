@@ -10,6 +10,7 @@ import { useUnreadNotifications } from "@/hooks/use-unread-notifications";
 import {
   Bell,
   Bot,
+  CreditCard,
   Crown,
   GitBranch,
   LayoutDashboard,
@@ -101,7 +102,12 @@ const navItems: NavItem[] = [
   { href: "/agents", labelKey: "aiAgents", icon: Bot },
 ];
 
+// Separate section from the main operational nav above — billing is
+// account-level (like Settings), not a CRM workflow. Rendered after
+// the divider, so the visual order reads: … AI Agents | Billing,
+// Settings — matching the product's requested placement.
 const bottomNavItems = [
+  { href: "/settings?tab=billing", labelKey: "billing", icon: CreditCard },
   { href: "/settings", labelKey: "settings", icon: Settings },
 ];
 
@@ -272,7 +278,17 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
 
           <ul className="flex flex-col gap-1">
             {bottomNavItems.map((item) => {
-              const isActive = pathname.startsWith(item.href);
+              // Both entries route under /settings (Billing is a tab
+              // there, not a separate page — see the settings-sections
+              // note above `bottomNavItems`). Comparing just the path
+              // (stripping the `?tab=` query) means the two items light
+              // up together while anywhere in Settings, same as when
+              // this was a single "Settings" entry — the settings
+              // page's own rail is what shows which tab is selected.
+              // Avoids pulling `useSearchParams()` into the sidebar,
+              // which renders on every dashboard page and would force
+              // several currently statically-prerendered pages dynamic.
+              const isActive = pathname.startsWith(item.href.split("?")[0]);
               return (
                 <li key={item.href}>
                   <Link

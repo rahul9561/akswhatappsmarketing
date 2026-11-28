@@ -35,6 +35,7 @@ import { hashApiKey, looksLikeApiKey } from '@/lib/api-keys/keys';
 import { hasScope, type ApiScope } from '@/lib/api-keys/scopes';
 import { forbidden, rateLimited, unauthorized } from '@/lib/api/v1/respond';
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit';
+import { canUseFeature } from '@/lib/billing/entitlements';
 
 export interface ApiKeyContext {
   /** Discriminant — lets shared logic tell key auth from cookie auth. */
@@ -103,6 +104,24 @@ export async function requireApiKey(
 
   if (scope && !hasScope(row.scopes, scope)) {
     throw forbidden(`This API key is missing the '${scope}' scope`);
+  }
+
+  // Plan entitlement — a plan whose `api_requests_per_month` limit is
+  // explicitly 0 doesn't include API access at all (e.g. Starter).
+  // Per-request metering against a nonzero cap is a documented
+  // follow-up (see docs/billing.md) — there's no request-volume log to
+  // count against yet, only the in-memory rate limiter above (which
+  // resets and isn't a calendar-month budget). This boolean gate is
+  // the real, enforced part: it blocks the API outright for plans that
+  // don't include it, and for lapsed subscriptions (canUseFeature
+  // resolves through getPlanLimits, which zeroes every limit key once
+  // a subscription has lapsed — see entitlements.ts's module doc; an
+  // account that has never subscribed at all is unrestricted).
+  const apiAllowed = await canUseFeature(supabaseAdmin(), row.account_id, 'public_api');
+  if (!apiAllowed) {
+    throw forbidden(
+      'Your plan does not include API access, or your subscription has lapsed. Upgrade your plan to continue using the API.',
+    );
   }
 
   touchLastUsed(row.id);

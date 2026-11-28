@@ -9,6 +9,7 @@ import { logAiUsage } from './usage'
 import { latestUserMessage } from './query'
 import { engineSendText } from '@/lib/flows/meta-send'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
+import { checkLimit } from '@/lib/billing/entitlements'
 
 interface DispatchArgs {
   /** Tenancy key — drives config, contact, and whatsapp_config lookups. */
@@ -81,6 +82,19 @@ export async function dispatchInboundToAiReply(
 
     const messages = await buildConversationContext(db, conversationId)
     if (messages.length === 0) return
+
+    // Plan entitlement — same "silent no-op" contract as every other
+    // eligibility gate above: an over-limit account just doesn't get an
+    // auto-reply for this inbound, the message still lands in the inbox
+    // for a human. This function must never throw (it runs inside the
+    // webhook's after() block), so this is a skip, not an error.
+    const aiLimit = await checkLimit(db, accountId, 'ai_replies_per_month')
+    if (aiLimit.exceeded) {
+      console.info(
+        `[ai auto-reply] account ${accountId} hit its plan's AI reply limit — skipping this inbound.`,
+      )
+      return
+    }
 
     // Account-wide throttle on the shared BYO key. The per-conversation
     // cap bounds one thread; this bounds a burst across many threads (a

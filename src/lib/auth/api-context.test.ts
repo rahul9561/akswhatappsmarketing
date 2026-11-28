@@ -5,10 +5,29 @@ import type { ApiKeyRow } from "@/lib/api-keys/store";
 import { ApiError } from "@/lib/api/v1/respond";
 import { __resetRateLimitForTests, RATE_LIMITS } from "@/lib/rate-limit";
 
-// Mock the service-role client factory — requireApiKey only stashes
-// the returned client in the context; tests never call through it.
+// Mock the service-role client factory. requireApiKey stashes the
+// returned client in the context (tests never call through it for
+// that), but it ALSO now queries it directly for the plan-entitlement
+// gate (canUseFeature('public_api') — see src/lib/billing/entitlements.ts).
+// A minimal chainable stub whose `subscriptions` lookup always resolves
+// to "no row" reproduces the default "no subscription = unrestricted"
+// state, matching every existing test's expectation that a valid key
+// simply passes.
+function chainableNoRow() {
+  const chain = {
+    select: () => chain,
+    eq: () => chain,
+    order: () => chain,
+    limit: () => chain,
+    maybeSingle: () => Promise.resolve({ data: null, error: null }),
+  };
+  return chain;
+}
 vi.mock("@/lib/flows/admin-client", () => ({
-  supabaseAdmin: () => ({ __isMockAdminClient: true }),
+  supabaseAdmin: () => ({
+    __isMockAdminClient: true,
+    from: () => chainableNoRow(),
+  }),
 }));
 
 // Mock the store so we control which row a hash resolves to.

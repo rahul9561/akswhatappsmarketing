@@ -13,6 +13,7 @@ import { findExistingContact, isUniqueViolation } from '@/lib/contacts/dedupe';
 import { resolveImportTagIds } from '@/lib/contacts/resolve-import-tags';
 import { addContactTagAndDispatch } from '@/lib/contacts/tag-events';
 import { sanitizePhoneForMeta, isValidE164 } from '@/lib/whatsapp/phone-utils';
+import { checkLimit, LIMIT_LABELS } from '@/lib/billing/entitlements';
 
 /** Row select that embeds the contact's tags for serialization. */
 export const CONTACT_SELECT = '*, contact_tags(tags(*))';
@@ -37,6 +38,14 @@ export class ContactError extends Error {
     this.name = 'ContactError';
     this.status = status;
   }
+}
+
+/** Maps a ContactError's HTTP status onto the public API's stable
+ *  error-code vocabulary (src/lib/api/v1/respond.ts's ApiErrorCode). */
+export function contactErrorCode(status: number): 'bad_request' | 'forbidden' | 'internal' {
+  if (status === 400) return 'bad_request';
+  if (status === 403) return 'forbidden';
+  return 'internal';
 }
 
 type RawTagJoin = { tags: { id: string; name: string; color: string } | null };
@@ -123,6 +132,21 @@ export async function findOrCreateContact(
 
   const existing = await findExistingContact(db, accountId, sanitized);
   if (existing) return { id: existing.id, created: false };
+
+  // Plan entitlement. Uses the same admin/service-role client this
+  // whole module runs under (the public API has no user session), so
+  // this is the one contact-creation path the `contacts` table's
+  // enforce_contacts_limit DB trigger deliberately does NOT cover
+  // (it exempts service_role — see migration 041's header comment).
+  // Without this explicit check, a capped account could route around
+  // its limit entirely via the API.
+  const contactLimit = await checkLimit(db, accountId, 'max_contacts');
+  if (contactLimit.exceeded) {
+    throw new ContactError(
+      `You've reached your ${LIMIT_LABELS.max_contacts} limit (${contactLimit.current}/${contactLimit.limit}). Upgrade your plan to add more.`,
+      403,
+    );
+  }
 
   const { data: created, error } = await db
     .from('contacts')

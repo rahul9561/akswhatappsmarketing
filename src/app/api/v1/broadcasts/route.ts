@@ -36,12 +36,13 @@ import { requireApiKey } from '@/lib/auth/api-context';
 // requests. A durable queue/cron drain is the complete fix (follow-up).
 export const maxDuration = 60;
 import { ok, fail, toApiErrorResponse } from '@/lib/api/v1/respond';
-import { resolveAuditUserId, ContactError } from '@/lib/api/v1/contacts';
+import { resolveAuditUserId, ContactError, contactErrorCode } from '@/lib/api/v1/contacts';
 import {
   createBroadcast,
   deliverBroadcast,
   BroadcastError,
 } from '@/lib/whatsapp/broadcast-core';
+import { checkLimit, LIMIT_LABELS } from '@/lib/billing/entitlements';
 
 export async function POST(request: Request) {
   try {
@@ -58,6 +59,20 @@ export async function POST(request: Request) {
     const templateName =
       typeof body.template_name === 'string' ? body.template_name : '';
     const recipients = Array.isArray(body.recipients) ? body.recipients : [];
+
+    // Plan entitlement. The `broadcasts` table's enforce_broadcasts_limit
+    // DB trigger exempts service_role (see migration 041) — this is the
+    // API's own check for the one path that trigger deliberately
+    // doesn't cover, mirroring the same check in the in-app broadcast
+    // wizard's underlying table trigger.
+    const broadcastLimit = await checkLimit(ctx.supabase, ctx.accountId, 'max_broadcasts_per_month');
+    if (broadcastLimit.exceeded) {
+      return fail(
+        'forbidden',
+        `You've reached your ${LIMIT_LABELS.max_broadcasts_per_month} limit (${broadcastLimit.current}/${broadcastLimit.limit}). Upgrade your plan to send more.`,
+        403,
+      );
+    }
 
     const auditUserId = await resolveAuditUserId(ctx.supabase, ctx.accountId);
 
@@ -94,11 +109,7 @@ export async function POST(request: Request) {
       return fail(err.code, err.message, err.status);
     }
     if (err instanceof ContactError) {
-      return fail(
-        err.status === 400 ? 'bad_request' : 'internal',
-        err.message,
-        err.status
-      );
+      return fail(contactErrorCode(err.status), err.message, err.status);
     }
     return toApiErrorResponse(err);
   }

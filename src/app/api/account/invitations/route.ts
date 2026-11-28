@@ -32,6 +32,7 @@ import {
   rateLimitResponse,
   RATE_LIMITS,
 } from "@/lib/rate-limit";
+import { checkLimit, LIMIT_LABELS } from "@/lib/billing/entitlements";
 
 // Resolve the base URL we publish invite links under.
 //
@@ -177,6 +178,24 @@ export async function POST(request: Request) {
       RATE_LIMITS.adminAction,
     );
     if (!limit.success) return rateLimitResponse(limit);
+
+    // Plan entitlement — the Phase 9 example from the product brief:
+    // a Starter account at its team-member cap can't invite a 4th
+    // member until it upgrades. Accounts with no subscription at all
+    // (self-hosted-style, or pre-billing) are unrestricted — see the
+    // module doc on checkLimit for why.
+    const teamLimit = await checkLimit(ctx.supabase, ctx.accountId, "max_team_members");
+    if (teamLimit.exceeded) {
+      return NextResponse.json(
+        {
+          error: `You've reached your ${LIMIT_LABELS.max_team_members} limit (${teamLimit.current}/${teamLimit.limit}). Upgrade your plan to invite more members.`,
+          code: "plan_limit_exceeded",
+          limit: teamLimit.limit,
+          current: teamLimit.current,
+        },
+        { status: 403 },
+      );
+    }
 
     const body = (await request.json().catch(() => null)) as
       | { role?: unknown; expiresInDays?: unknown; label?: unknown }

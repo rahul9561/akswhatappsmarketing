@@ -10,6 +10,7 @@ import { latestUserMessage } from '@/lib/ai/query'
 import { logAiUsage } from '@/lib/ai/usage'
 import { supabaseAdmin } from '@/lib/ai/admin-client'
 import { AiError } from '@/lib/ai/types'
+import { checkLimit, LIMIT_LABELS } from '@/lib/billing/entitlements'
 
 /**
  * POST /api/ai/draft  (agent+)
@@ -73,6 +74,23 @@ export async function POST(request: Request) {
           code: 'ai_not_configured',
         },
         { status: 400 },
+      )
+    }
+
+    // Plan entitlement — checked after "is AI even configured" (a
+    // clearer error than a limit message for an account that hasn't
+    // set up AI at all) but before the LLM call itself, so a capped
+    // account doesn't pay for a generation it can't have.
+    const aiLimit = await checkLimit(supabase, accountId, 'ai_replies_per_month')
+    if (aiLimit.exceeded) {
+      return NextResponse.json(
+        {
+          error: `You've reached your ${LIMIT_LABELS.ai_replies_per_month} limit (${aiLimit.current}/${aiLimit.limit}). Upgrade your plan to continue using AI replies.`,
+          code: 'plan_limit_exceeded',
+          limit: aiLimit.limit,
+          current: aiLimit.current,
+        },
+        { status: 403 },
       )
     }
 

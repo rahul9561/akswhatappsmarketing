@@ -24,6 +24,7 @@ import { MAX_TAG_CHAIN_DEPTH, getTagChainDepth } from '@/lib/contacts/tag-chain'
 import { engineSendText, engineSendTemplate, engineSendInteractive } from './meta-send'
 import { validateInteractivePayload } from '@/lib/whatsapp/interactive'
 import { isDeliverableUrl } from '@/lib/webhooks/ssrf'
+import { checkLimit } from '@/lib/billing/entitlements'
 
 // ------------------------------------------------------------
 // Public API
@@ -104,6 +105,19 @@ export async function runAutomationsForTrigger(input: DispatchInput): Promise<vo
       return
     }
     if (!automations || automations.length === 0) return
+
+    // Plan entitlement — checked once per dispatch (not per matching
+    // automation) since automation_logs is what getUsage() counts as
+    // "automation runs this month". Same silent-skip contract as the
+    // rest of this function: never throw, the inbound event that would
+    // have triggered a run is simply not automated this time.
+    const runLimit = await checkLimit(db, input.accountId, 'max_automation_runs_per_month')
+    if (runLimit.exceeded) {
+      console.info(
+        `[automations] account ${input.accountId} hit its plan's automation run limit — skipping dispatch.`,
+      )
+      return
+    }
 
     for (const automation of automations as Automation[]) {
       if (!triggerMatches(automation, input.context)) continue

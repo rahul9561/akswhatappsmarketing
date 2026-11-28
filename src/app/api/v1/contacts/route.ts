@@ -23,6 +23,7 @@ import {
   getContactById,
   resolveAuditUserId,
   ContactError,
+  contactErrorCode,
 } from '@/lib/api/v1/contacts';
 
 // PostgREST filter values are comma/paren-delimited; strip anything
@@ -138,11 +139,7 @@ export async function POST(request: Request) {
     return ok(contact, created ? 201 : 200);
   } catch (err) {
     if (err instanceof ContactError) {
-      return fail(
-        err.status === 400 ? 'bad_request' : 'internal',
-        err.message,
-        err.status
-      );
+      return fail(contactErrorCode(err.status), err.message, err.status);
     }
     return toApiErrorResponse(err);
   }

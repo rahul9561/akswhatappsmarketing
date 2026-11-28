@@ -7,6 +7,7 @@ import {
   verifyPhoneNumber,
 } from '@/lib/whatsapp/meta-api'
 import { encrypt, decrypt } from '@/lib/whatsapp/encryption'
+import { checkLimit } from '@/lib/billing/entitlements'
 
 /**
  * Resolve the caller's account_id from their profile. Inlined here
@@ -281,6 +282,30 @@ export async function POST(request: Request) {
     const sameNumber =
       existing?.phone_number_id === phone_number_id &&
       existing?.registered_at != null
+
+    // Plan entitlement — only gates a genuinely NEW number (existing
+    // rows are being updated/rotated, not adding one). Checked before
+    // the Meta registration call below so a capped account doesn't pay
+    // the cost of that round trip only to be rejected afterward. Note:
+    // whatsapp_config also carries a UNIQUE(account_id) constraint
+    // (migration 017) that already hard-caps this at one row per
+    // account today — this check is what makes the limit meaningful
+    // if/when multi-number support is added, and keeps this resource
+    // covered by the same entitlement service as every other one.
+    if (!existing) {
+      const waLimit = await checkLimit(supabase, accountId, 'max_whatsapp_numbers')
+      if (waLimit.exceeded) {
+        return NextResponse.json(
+          {
+            error: `You've reached your WhatsApp numbers limit (${waLimit.current}/${waLimit.limit}). Upgrade your plan to connect more numbers.`,
+            code: 'plan_limit_exceeded',
+            limit: waLimit.limit,
+            current: waLimit.current,
+          },
+          { status: 403 },
+        )
+      }
+    }
 
     // Step 1: register the phone number for inbound webhooks.
     //

@@ -22,33 +22,62 @@ vi.mock('./context', () => ({ buildConversationContext: h.buildConversationConte
 vi.mock('./knowledge', () => ({ retrieveKnowledge: h.retrieveKnowledge }))
 vi.mock('./generate', () => ({ generateReply: h.generateReply }))
 vi.mock('@/lib/flows/meta-send', () => ({ engineSendText: h.engineSendText }))
+// A chain that's awaitable at ANY point (via `.then`), not just after a
+// terminal call like `.maybeSingle()` — matches how the real
+// supabase-js query builder works, and is what
+// src/lib/billing/entitlements.ts's checkLimit()/getUsage() rely on
+// (they `await` straight off `.eq()`/`.gte()` with no `.maybeSingle()`).
+function chainable(resolved: { data?: unknown; error: unknown; count?: number }) {
+  const chain: Record<string, unknown> = {
+    select: () => chain,
+    eq: () => chain,
+    gte: () => chain,
+    in: () => chain,
+    order: () => chain,
+    limit: () => chain,
+    maybeSingle: () => Promise.resolve(resolved),
+    single: () => Promise.resolve(resolved),
+    then: (onFulfilled: (v: unknown) => unknown, onRejected?: (e: unknown) => unknown) =>
+      Promise.resolve(resolved).then(onFulfilled, onRejected),
+  }
+  return chain
+}
+
 vi.mock('./admin-client', () => ({
   supabaseAdmin: () => ({
     from: (table: string) => {
       if (table === 'automations') {
         // .select().eq().eq().in().limit() → active auto-responders
-        const chain = {
-          select: () => chain,
-          eq: () => chain,
-          in: () => chain,
-          limit: () =>
-            Promise.resolve({ data: h.state.autoResponders, error: null }),
+        return chainable({ data: h.state.autoResponders, error: null })
+      }
+      if (table === 'subscriptions') {
+        // No row → checkLimit()'s entitlement gate treats the account
+        // as unrestricted (see entitlements.ts's module doc) — matches
+        // every existing test's expectation that a well-formed inbound
+        // gets an auto-reply unless one of the OTHER eligibility gates
+        // (assigned agent, disabled, cap reached, …) says otherwise.
+        return chainable({ data: null, error: null })
+      }
+      if (table === 'conversations') {
+        // Used two ways in this module: dispatchInboundToAiReply's own
+        // .select(...).eq('id', …).maybeSingle() lookup (reads `.data`),
+        // and getUsage()'s count(*) for conversations_this_month (reads
+        // `.count`, awaited directly with no .maybeSingle()) — a single
+        // resolved value with both fields satisfies either caller.
+        // `.update()` is a real method (called straight off `db.from()`,
+        // not chained after `.select()`), so it's added alongside.
+        const chain = chainable({ data: h.state.conv, count: 0, error: null })
+        return {
+          ...chain,
+          update: (payload: Record<string, unknown>) => {
+            h.state.updatePayload = payload
+            return { eq: () => Promise.resolve({ error: null }) }
+          },
         }
-        return chain
       }
-      // conversations
-      return {
-        select: () => ({
-          eq: () => ({
-            maybeSingle: () =>
-              Promise.resolve({ data: h.state.conv, error: null }),
-          }),
-        }),
-        update: (payload: Record<string, unknown>) => {
-          h.state.updatePayload = payload
-          return { eq: () => Promise.resolve({ error: null }) }
-        },
-      }
+      // Every other getUsage() count(*) table (profiles, whatsapp_config,
+      // contacts, broadcasts, automation_logs, ai_usage_log) — no rows.
+      return chainable({ count: 0, error: null })
     },
     rpc: (name: string, args: unknown) => {
       h.state.rpcCalls.push({ name, args })
